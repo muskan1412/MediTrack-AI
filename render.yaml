@@ -1,0 +1,32 @@
+services:
+  # ============================================================================
+  # MEDTRACK AI - Render Infrastructure as Code Blueprint
+  # ============================================================================
+  - type: web
+    name: medtrack-ai-backend
+    runtime: node
+    plan: free
+    region: oregon
+    rootDir: backend
+    buildCommand: npm install && npx prisma generate
+    startCommand: node src/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: FRONTEND_URL
+        value: https://meditrack-ai.vercel.app
+      - key: ALLOWED_ORIGINS
+        value: https://meditrack-ai.vercel.app,http://localhost:5173,http://localhost:3000
+      # Production Database (Set your MySQL connection string in Render Dashboard)
+      - key: DATABASE_URL
+        sync: false
+      # Google Gemini API Key (Set in Render Dashboard)
+      - key: GEMINI_API_KEY
+        sync: false

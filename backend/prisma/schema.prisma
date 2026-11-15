@@ -1,0 +1,524 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  PHARMACIST
+  DOCTOR
+  PATIENT
+}
+
+enum BatchStatus {
+  ACTIVE
+  QUARANTINED
+  EXPIRED
+  DEPLETED
+}
+
+enum OrderStatus {
+  PENDING
+  APPROVED
+  RECEIVED
+  CANCELLED
+}
+
+enum PrescriptionStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  DISPENSED
+}
+
+enum InteractionSeverity {
+  SEVERE
+  MODERATE
+  MILD
+}
+
+enum NotificationType {
+  EXPIRY
+  LOW_STOCK
+  PRESCRIPTION
+  REMINDER
+  SYSTEM
+}
+
+enum LogStatus {
+  TAKEN
+  MISSED
+  SNOOZED
+  SKIPPED
+}
+
+enum StockTransactionType {
+  INBOUND
+  DISPENSED
+  ADJUSTMENT
+  DISPOSAL
+  RETURN
+}
+
+// 1. User Model
+model User {
+  id               String                 @id @default(uuid())
+  email            String                 @unique
+  password         String
+  name             String
+  role             Role                   @default(PATIENT)
+  phone            String?
+  licenseNumber    String?
+  specialization   String?
+  isActive         Boolean                @default(true)
+  pharmacyId       String?
+  pharmacy         Pharmacy?              @relation(fields: [pharmacyId], references: [id], onDelete: SetNull)
+  resetToken       String?
+  resetTokenExpiry DateTime?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  patientProfile       PatientProfile?
+  prescriptionsWritten Prescription[]         @relation("DoctorPrescriptions")
+  prescriptionsReceived Prescription[]        @relation("PatientPrescriptions")
+  medicineReminders    MedicineReminder[]
+  reminderLogs         ReminderLog[]
+  auditLogs            AuditLog[]
+  notifications        Notification[]
+  disposalsHandled     DisposalRecord[]       @relation("DisposalPharmacist")
+  stockTransactions    StockTransaction[]
+  userConsents         UserConsent[]
+  notificationPreference NotificationPreference?
+  interactionHistories DrugInteractionHistory[]
+
+  @@map("users")
+}
+
+// 2. PatientProfile Model
+model PatientProfile {
+  id                   String    @id @default(uuid())
+  userId               String    @unique
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dateOfBirth          DateTime?
+  gender               String?   // MALE, FEMALE, OTHER
+  bloodGroup           String?   // A+, A-, B+, B-, AB+, AB-, O+, O-
+  allergies            String?   @db.Text
+  chronicConditions    String?   @db.Text
+  emergencyContactName String?
+  emergencyContactPhone String?
+  address              String?   @db.Text
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@map("patient_profiles")
+}
+
+// 3. Pharmacy Model
+model Pharmacy {
+  id            String             @id @default(uuid())
+  name          String
+  licenseNumber String             @unique
+  address       String
+  city          String
+  state         String
+  postalCode    String?
+  phone         String?
+  email         String?
+  isActive      Boolean            @default(true)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  users             User[]
+  batches           MedicineBatch[]
+  purchaseOrders    PurchaseOrder[]
+  prescriptions     Prescription[]
+  stockTransactions StockTransaction[]
+
+  @@map("pharmacies")
+}
+
+// 4. Medicine Model
+model Medicine {
+  id                  String             @id @default(uuid())
+  name                String
+  genericName         String
+  brandName           String?
+  imageUrl            String?            @db.Text
+  categoryId          String
+  category            MedicineCategory   @relation(fields: [categoryId], references: [id])
+  dosageForm          String             // Tablet, Capsule, Syrup, Injection, Inhaler, Topical
+  strength            String             // e.g. 500mg, 10mg/ml
+  manufacturer        String
+  description         String?            @db.Text
+  prescriptionRequired Boolean           @default(false)
+  storageCondition    String?            // Ambient, Refrigerated, Cool & Dry, Protect from light
+  storageInstructions String?            @db.Text
+  unitPrice           Float              @default(0.0)
+  reorderThreshold    Int                @default(50)
+  isActive            Boolean            @default(true)
+  isArchived          Boolean            @default(false)
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  batches            MedicineBatch[]
+  purchaseOrderItems PurchaseOrderItem[]
+  prescriptionItems  PrescriptionItem[]
+  stockTransactions  StockTransaction[]
+
+  @@map("medicines")
+}
+
+// 5. MedicineBatch Model
+model MedicineBatch {
+  id              String             @id @default(uuid())
+  batchNumber     String
+  medicineId      String
+  medicine        Medicine           @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  pharmacyId      String?
+  pharmacy        Pharmacy?          @relation(fields: [pharmacyId], references: [id], onDelete: SetNull)
+  supplierId      String?
+  supplier        Supplier?          @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  manufactureDate DateTime
+  expiryDate      DateTime
+  initialQuantity Int
+  currentQuantity Int
+  unitCost        Float              @default(0.0)
+  purchasePrice   Float              @default(0.0)
+  sellingPrice    Float              @default(0.0)
+  status          BatchStatus        @default(ACTIVE)
+  barcode         String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  disposalRecords   DisposalRecord[]
+  stockTransactions StockTransaction[]
+
+  @@unique([batchNumber, medicineId])
+  @@map("medicine_batches")
+}
+
+// 6. MedicineCategory Model
+model MedicineCategory {
+  id          String     @id @default(uuid())
+  name        String     @unique
+  description String?    @db.Text
+  storageTemp String?    // e.g., "15°C - 25°C Room Temperature", "2°C - 8°C Refrigerated"
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  medicines   Medicine[]
+
+  @@map("medicine_categories")
+}
+
+// 7. Supplier Model
+model Supplier {
+  id            String          @id @default(uuid())
+  name          String
+  companyName   String?
+  contactPerson String?
+  email         String?
+  phone         String?
+  address       String?
+  city          String?
+  state         String?
+  rating        Float           @default(4.5)
+  paymentTerms  String?         // e.g., Net 30, Net 60, Immediate
+  isActive      Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  purchaseOrders PurchaseOrder[]
+  batches        MedicineBatch[]
+
+  @@map("suppliers")
+}
+
+// 8. StockTransaction Model
+model StockTransaction {
+  id               String               @id @default(uuid())
+  type             StockTransactionType @default(ADJUSTMENT)
+  medicineId       String
+  medicine         Medicine             @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  batchId          String?
+  batch            MedicineBatch?       @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  pharmacyId       String?
+  pharmacy         Pharmacy?            @relation(fields: [pharmacyId], references: [id], onDelete: SetNull)
+  userId           String?
+  user             User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  quantity         Int                  // Change in quantity (e.g. +100 for inbound, -10 for dispensed)
+  previousQuantity Int
+  newQuantity      Int
+  reason           String?              @db.Text
+  referenceNumber  String?              // PO number, Rx number, Disposal certificate
+  createdAt        DateTime             @default(now())
+
+  @@map("stock_transactions")
+}
+
+// 9. Prescription Model
+model Prescription {
+  id                 String             @id @default(uuid())
+  prescriptionNumber String             @unique
+  patientId          String
+  patient            User               @relation("PatientPrescriptions", fields: [patientId], references: [id])
+  doctorId           String?
+  doctor             User?              @relation("DoctorPrescriptions", fields: [doctorId], references: [id])
+  pharmacyId         String?
+  pharmacy           Pharmacy?          @relation(fields: [pharmacyId], references: [id])
+  status             PrescriptionStatus @default(PENDING)
+  diagnosis          String?            @db.Text
+  notes              String?            @db.Text
+  scannedImageUrl    String?            @db.Text
+  verifiedAt         DateTime?
+  rejectionReason    String?            @db.Text
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  items              PrescriptionItem[]
+
+  @@map("prescriptions")
+}
+
+// 10. PrescriptionItem Model
+model PrescriptionItem {
+  id             String       @id @default(uuid())
+  prescriptionId String
+  prescription   Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
+  medicineId     String?
+  medicine       Medicine?    @relation(fields: [medicineId], references: [id], onDelete: SetNull)
+  medicineName   String
+  dosage         String       // e.g. "500 mg"
+  frequency      String       // e.g. "Twice a day", "1-0-1"
+  duration       String       // e.g. "7 days"
+  instructions   String?      // e.g. "After food with water"
+
+  @@map("prescription_items")
+}
+
+// 11. MedicineReminder Model
+model MedicineReminder {
+  id           String        @id @default(uuid())
+  patientId    String
+  patient      User          @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  medicineName String
+  dosage       String
+  frequency    String?       @default("Daily")
+  timeOfDay    String?       // MORNING, AFTERNOON, EVENING, NIGHT
+  reminderTime String        // e.g., "08:00", "13:00", "19:00", "22:00"
+  startDate    DateTime      @default(now())
+  endDate      DateTime?
+  instructions String?       @db.Text
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  reminderLogs ReminderLog[]
+
+  @@map("medicine_reminders")
+}
+
+// 12. ReminderLog Model
+model ReminderLog {
+  id           String            @id @default(uuid())
+  patientId    String
+  patient      User              @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  reminderId   String?
+  reminder     MedicineReminder? @relation(fields: [reminderId], references: [id], onDelete: SetNull)
+  medicineName String
+  scheduledFor DateTime          @default(now())
+  takenAt      DateTime?
+  status       LogStatus         @default(TAKEN)
+  notes        String?
+  createdAt    DateTime          @default(now())
+
+  @@map("reminder_logs")
+}
+
+// 13. Notification Model
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String           @db.Text
+  type      NotificationType @default(SYSTEM)
+  isRead    Boolean          @default(false)
+  linkUrl   String?
+  createdAt DateTime         @default(now())
+
+  @@map("notifications")
+}
+
+// 14. DrugInteraction Model
+model DrugInteraction {
+  id                     String              @id @default(uuid())
+  medicineA              String
+  medicineB              String
+  severity               InteractionSeverity @default(MODERATE)
+  description            String              @db.Text
+  mechanism              String?             @db.Text
+  clinicalRecommendation String              @db.Text
+  sourceName             String?             @default("National Library of Medicine (NLM) / Clinical Drug Compendium")
+  evidenceLevel          String?             @default("Established / Clinically Significant")
+  lastUpdated            DateTime            @default(now())
+  createdAt              DateTime            @default(now())
+
+  @@unique([medicineA, medicineB])
+  @@map("drug_interactions")
+}
+
+// 15. MedicineSafetyReference Model
+model MedicineSafetyReference {
+  id                 String   @id @default(uuid())
+  medicineName       String   @unique
+  genericName        String
+  pregnancyCategory  String   // A, B, C, D, X
+  renalAdjustment    String?  @db.Text
+  hepaticAdjustment  String?  @db.Text
+  blackBoxWarning    String?  @db.Text
+  contraindications  String   @db.Text
+  commonSideEffects  String?  @db.Text
+  dosageGuidelines   String?  @db.Text
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@map("medicine_safety_references")
+}
+
+// 16. PurchaseOrder Model
+model PurchaseOrder {
+  id            String              @id @default(uuid())
+  orderNumber   String              @unique
+  invoiceNumber String?
+  supplierId    String
+  supplier      Supplier            @relation(fields: [supplierId], references: [id])
+  pharmacyId    String?
+  pharmacy      Pharmacy?           @relation(fields: [pharmacyId], references: [id], onDelete: SetNull)
+  orderDate     DateTime            @default(now())
+  expectedDate  DateTime?
+  receivedDate  DateTime?
+  totalAmount   Float               @default(0.0)
+  status        OrderStatus         @default(PENDING)
+  notes         String?             @db.Text
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  items        PurchaseOrderItem[]
+
+  @@map("purchase_orders")
+}
+
+// 17. PurchaseOrderItem Model
+model PurchaseOrderItem {
+  id              String        @id @default(uuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  medicineId      String
+  medicine        Medicine      @relation(fields: [medicineId], references: [id])
+  batchId         String?
+  quantity        Int
+  unitPrice       Float
+  totalAmount     Float
+  batchNumber     String?
+  manufactureDate DateTime?
+  expiryDate      DateTime?
+
+  @@map("purchase_order_items")
+}
+
+// 18. DisposalRecord Model
+model DisposalRecord {
+  id                String         @id @default(uuid())
+  batchId           String?
+  batch             MedicineBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  medicineName      String
+  batchNumber       String
+  quantity          Int
+  reason            String         // EXPIRED, DAMAGED, RECALLED, CONTAMINATED
+  disposalMethod    String         // INCINERATION, CHEMICAL_TREATMENT, ENCAPSULATION, RETURN_TO_VENDOR
+  pharmacistId      String?
+  pharmacist        User?          @relation("DisposalPharmacist", fields: [pharmacistId], references: [id], onDelete: SetNull)
+  witnessName       String?
+  certificateNumber String         @unique
+  disposalDate      DateTime       @default(now())
+  notes             String?        @db.Text
+  createdAt         DateTime       @default(now())
+
+  @@map("disposal_records")
+}
+
+// 19. AuditLog Model
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userName  String?
+  role      String?
+  action    String   // CREATE, UPDATE, DELETE, LOGIN, VERIFY, DISPOSE, ADJUST
+  module    String   // USERS, MEDICINES, BATCHES, PRESCRIPTIONS, DISPOSAL, SYSTEM, INVENTORY
+  details   String   @db.Text
+  ipAddress String?
+  createdAt DateTime @default(now())
+
+  @@map("audit_logs")
+}
+
+// 20. UserConsent Model
+model UserConsent {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  consentType String    // TERMS_OF_SERVICE, PRIVACY_POLICY, DATA_PROCESSING, HEALTH_RECORD_SHARING
+  granted     Boolean   @default(true)
+  ipAddress   String?
+  grantedAt   DateTime  @default(now())
+  revokedAt   DateTime?
+  notes       String?   @db.Text
+
+  @@map("user_consents")
+}
+
+// 21. NotificationPreference Model
+model NotificationPreference {
+  id                    String   @id @default(uuid())
+  userId                String   @unique
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emailAlerts           Boolean  @default(true)
+  pushAlerts            Boolean  @default(true)
+  expiryThresholdAlerts Boolean  @default(true)
+  lowStockAlerts        Boolean  @default(true)
+  reminderAlerts        Boolean  @default(true)
+  updatedAt             DateTime @updatedAt
+
+  @@map("notification_preferences")
+}
+
+// System Setting for dynamic app configurations
+model SystemSetting {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  value       String   @db.Text
+  description String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("system_settings")
+}
+
+// 22. DrugInteractionHistory Model
+model DrugInteractionHistory {
+  id                String   @id @default(uuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medicinesChecked  String   @db.Text // JSON string e.g. ["Warfarin", "Aspirin"]
+  highestSeverity   String   @default("NONE") // SEVERE, MODERATE, MILD, NONE
+  interactionsCount Int      @default(0)
+  resultsSummary    String?  @db.Text
+  checkedAt         DateTime @default(now())
+
+  @@map("drug_interaction_history")
+}
